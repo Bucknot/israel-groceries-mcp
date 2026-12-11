@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "groceries-mcp"
+version = "0.1.0"
+description = "Deterministic, extensible multi-chain Israeli supermarket catalog, basket resolution, household memory, and cart-filling MCP server (Rami Levy, Shufersal, Tiv Taam, Wolt Market)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "mcp>=2.0.0",
+    "httpx>=0.28.0",
+    "pydantic>=2.10.0",
+    "rapidfuzz>=3.12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+]
+
+[project.scripts]
+groceries-serve = "groceries_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/groceries_mcp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
