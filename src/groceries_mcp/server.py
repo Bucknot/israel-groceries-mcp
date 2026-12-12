@@ -348,10 +348,10 @@ async def grocery_resolve_basket(
     (Freshuk, Adon Leon, Noy HaSade, Meshek Meller, Tzahile, Carmella, Shookit), while resolving all
     other groceries into `supermarket_basket` across the 10 supermarket chains — in parallel in ONE call.
 
-    **Built-in Cached Club Discounts (DEFAULT: `apply_discounts=True`):**
-    Automatically enriches every chain summary with cached `fid-mcp` club/voucher discounts for `channel`
-    (`"online"` or `"in_store"`) and computes `net_effective_total_nis` — eliminating any need to spawn
-    the `shopping` subagent during grocery runs!
+    **Optional Club Discounts (`apply_discounts=True`):**
+    When the local club-discount API is enabled (FID_DISCOUNTS_ENABLED=true), enriches each chain summary with
+    cached club/voucher discounts for `channel` (`"online"` or `"in_store"`) and computes
+    `net_effective_total_nis`. When disabled, no discounts are applied and totals are shelf/promo prices only.
 
     Pass `split_produce=False` ONLY when the user explicitly instructs to include fresh vegetables/fruits
     in the regular supermarket cart (or pass explicit `chains=[...]` / `category="produce"|"supermarket"`).
@@ -377,7 +377,7 @@ async def grocery_resolve_basket(
     )
     if not raw_items:
         _tracer.log("tool.result", trace_id=trace_id, tool="grocery_resolve_basket", duration_ms=timer.elapsed_ms, ok=False)
-        return {"ok": False, "trace_id": trace_id, "error": "Provide a non-empty items list (e.g. from Todoist or user message)."}
+        return {"ok": False, "trace_id": trace_id, "error": "Provide a non-empty items list (e.g. from the household shopping list or the user's message)."}
 
     try:
         # Dual-basket split mode when split_produce=True and caller didn't pin specific chains/category
@@ -641,7 +641,7 @@ async def grocery_compare_supermcp(
     - **Private-label friendly (DEFAULT: `allow_private_label=True`):** keeps exact `gtin` for explicitly
       branded items and vague cart titles, while sending Hebrew `query` for unbranded generic items so
       SuperMCP compares every chain's cheapest private-label equivalents across all 32 chains.
-    - **Built-in club discounts:** enriches each matching chain with cached `fid-mcp` club vouchers.
+    - **Optional club discounts:** when the local club-discount API is enabled, enriches matching chains with cached club vouchers.
     """
     trace_id = new_trace_id()
     timer = SpanTimer()
@@ -1618,11 +1618,11 @@ async def grocery_discounts(
     chains: list[str] | None = None,
     amount_nis: float = 350.0,
 ) -> dict[str, Any]:
-    """Read or force-refresh the local cached club/voucher discounts (from fid-mcp) for all 17 chains.
+    """Read or force-refresh cached club/voucher discounts per supermarket chain from the optional local
+    club-discount API (FID_DISCOUNTS_ENABLED / FID_API_URL). Returns no discounts when that API is disabled.
 
-    - `action="get"` (default): instant (< 1ms) cached club discounts for `channel="online"|"in_store"`.
-    - `action="refresh"`: force-reloads all 17 chains from local `fid-mcp` (~450ms, 0 LLM tokens).
-      Note: the cache also auto-invalidates whenever `fid.db` is updated by the nightly sync.
+    - `action="get"` (default): cached club discounts for `channel="online"|"in_store"`.
+    - `action="refresh"`: force-reloads discounts from the local club-discount API.
     """
     trace_id = new_trace_id()
     timer = SpanTimer()

@@ -18,3 +18,5 @@ build/
 sessions/
 logs/
 .DS_Store
+
+state/

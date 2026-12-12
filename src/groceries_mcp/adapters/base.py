@@ -24,7 +24,7 @@ DEFAULT_UA = (
 )
 
 # Plural/common Hebrew & English fresh produce queries -> singular/catalog forms.
-# Covers vegetables, fruits, fresh herbs, and fresh mushrooms (aligned with Todoist `ירקות ופירות`).
+# Covers vegetables, fruits, fresh herbs, and fresh mushrooms.
 PRODUCE_SINGULAR_MAP: dict[str, str] = {
     # Vegetables
     "עגבניות": "עגבניה",
