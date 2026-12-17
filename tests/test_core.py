@@ -40,9 +40,10 @@ def test_parse_hebrew_and_english_lines() -> None:
 
 
 def test_dietary_warning() -> None:
-    assert check_dietary_warning("חזה עוף טרי") is not None
-    assert check_dietary_warning("שניצל תירס טבעוני") is None
-    assert check_dietary_warning("חלב 3%") is None
+    assert check_dietary_warning("חזה עוף טרי") is None
+    assert check_dietary_warning("חזה עוף טרי", vegetarian_household_member=True) is not None
+    assert check_dietary_warning("שניצל תירס טבעוני", vegetarian_household_member=True) is None
+    assert check_dietary_warning("חלב 3%", vegetarian_household_member=True) is None
     assert check_dietary_warning("חזה עוף", vegetarian_household_member=False) is None
 
 

@@ -46,7 +46,7 @@ _UNIT_MAP = {
     "packs": "pack",
 }
 
-# Meat/poultry keywords to flag for vegetarian dietary rules (never blocking, just flagging)
+# Optional meat/poultry keywords for callers that explicitly opt into vegetarian warnings
 _MEAT_KEYWORDS = (
     "עוף",
     "חזה עוף",
@@ -167,8 +167,8 @@ def parse_grocery_line(raw: str) -> ParsedGroceryItem:
     )
 
 
-def check_dietary_warning(text: str, vegetarian_household_member: bool = True) -> str | None:
-    """Return a gentle warning if an item appears to contain meat/poultry."""
+def check_dietary_warning(text: str, vegetarian_household_member: bool = False) -> str | None:
+    """Return a gentle warning if an item appears to contain meat/poultry (only when explicitly enabled)."""
     if not vegetarian_household_member:
         return None
     low = text.lower()
@@ -176,5 +176,5 @@ def check_dietary_warning(text: str, vegetarian_household_member: bool = True) -
         return None
     for kw in _MEAT_KEYWORDS:
         if kw in low:
-            return f"מכיל בשר/עוף ({kw}) — שים לב שאלה צמחונית"
+            return f"מכיל בשר/עוף ({kw})"
     return None

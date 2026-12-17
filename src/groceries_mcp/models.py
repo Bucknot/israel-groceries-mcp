@@ -90,7 +90,10 @@ class ResolvedItem(BaseModel):
     brand_specified: bool = False
     canonical_barcode: str | None = None
     dietary_warning: str | None = None
+    median_cost_nis: float = 0.0
     matches: dict[str, ProductMatch] = Field(default_factory=dict)
+    substitutes: dict[str, ProductMatch] = Field(default_factory=dict)
+    substitute_options: dict[str, list[ProductMatch]] = Field(default_factory=dict)
     candidates: dict[str, list[ProductMatch]] = Field(default_factory=dict)
     missing_chains: list[str] = Field(default_factory=list)
     needs_clarification: bool = False
@@ -103,11 +106,14 @@ class ChainBasketSummary(BaseModel):
     category: ChainCategory = ChainCategory.SUPERMARKET
     matched_count: int
     missing_count: int
+    substitute_count: int = 0
+    is_complete: bool = False
     estimated_subtotal_nis: float
     normalized_basket_nis: float | None = None  # Apples-to-apples basket total normalized by price per gram/ml/unit
     imputed_full_basket_nis: float | None = None  # Fair head-to-head total: normalized_basket_nis + median price for missing items
     delivery_fee_nis: float | None = None
     min_order_nis: float | None = None
+    min_order_gap_nis: float = 0.0
     free_delivery_threshold_nis: float | None = None
     estimated_total_with_delivery_nis: float | None = None
     imputed_total_with_delivery_nis: float | None = None  # Fair head-to-head delivered total (imputed_full_basket_nis + delivery)

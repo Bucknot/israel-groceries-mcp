@@ -91,6 +91,16 @@ A reusable, agent-agnostic `SKILL.md` playbook is included at [`skills/israel-gr
 GROCERIES_DEFAULT_CITY="תל אביב" python3 scripts/price_check.py compare "קוטג' תנובה 5%"
 ```
 
+## Web UI (`webapp/`)
+
+A bilingual (Hebrew/English) FastAPI web interface is included under [`webapp/`](webapp/) for multi-chain supermarket basket comparison, fresh produce splitting, live instant delivery comparison (Wolt Market, Wolt supermarkets, Yango Deli & Direct Express with Wolt+), product catalog bulk matching, and safe cart filling.
+
+```bash
+cd webapp
+uv sync --python 3.12
+uv run uvicorn app:app --host 127.0.0.1 --port 8040
+```
+
 ## Running Tests
 
 ```bash

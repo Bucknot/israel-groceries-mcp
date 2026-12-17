@@ -332,10 +332,15 @@ class SuperMcpClient:
                 break
             gtin: str | None = None
             query: str = ""
+            generic_query: str | None = None
+            lock_brand_flag: bool | None = None
             qty: float = 1.0
             pref_brand: str | None = None
             if isinstance(raw, dict):
                 query = str(raw.get("query") or raw.get("name") or "").strip()
+                generic_query = str(raw.get("generic_query") or raw.get("generic_name") or "").strip() or None
+                if "lock_brand" in raw and raw["lock_brand"] is not None:
+                    lock_brand_flag = bool(raw["lock_brand"])
                 pref_brand = str(raw.get("brand") or raw.get("preferred_brand") or "").strip() or None
                 raw_bc = str(raw.get("gtin") or raw.get("barcode") or "").strip()
                 if not raw_bc:
@@ -367,22 +372,30 @@ class SuperMcpClient:
                 qty = parsed.quantity
 
             # Do NOT send store-exclusive private-label barcodes (e.g. Shufersal 7296073*) as GTIN.
-            # When allow_private_label=True, only lock GTIN when a brand was explicitly specified OR
-            # the cart title is underspecified without its barcode (e.g. "ממרח בצנצנת", "רוטב בבקבוק").
+            # When the item comes from our closed catalog with generic_query and allow_private_label=True
+            # (and not locked), send generic_query so SuperMCP's preference="cheapest" compares cheaper brands!
             is_priv = bool(gtin and is_store_private_label_barcode(gtin))
             is_branded = bool(detect_specified_brand(query, preferred_brand=pref_brand))
             is_vague = is_underspecified_cart_title(query)
-            if allow_private_label:
+            if (lock_brand_flag is False or (allow_private_label and lock_brand_flag is not True)) and (generic_query or query):
+                use_gtin = False
+                effective_query = generic_query or query
+            elif lock_brand_flag is True:
+                use_gtin = bool(gtin and not is_priv)
+                effective_query = query
+            elif allow_private_label:
                 use_gtin = bool(gtin and not is_priv and (is_branded or is_vague or not query))
+                effective_query = query
             else:
                 use_gtin = bool(gtin and not is_priv)
-            if not use_gtin and not query:
+                effective_query = query
+            if not use_gtin and not effective_query:
                 if gtin:
                     use_gtin = True
                 else:
                     continue
 
-            spec: dict[str, Any] = {"gtin": gtin} if use_gtin else {"query": query[:200]}
+            spec: dict[str, Any] = {"gtin": gtin} if use_gtin else {"query": effective_query[:200]}
             pack_int = int(round(qty))
             if pack_int > 1:
                 spec["pack_qty"] = pack_int

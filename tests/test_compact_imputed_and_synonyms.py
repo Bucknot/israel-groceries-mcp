@@ -142,3 +142,61 @@ async def test_grocery_search_accepts_singular_chain(monkeypatch: pytest.MonkeyP
     res = await grocery_search(query="בננה", chain="rami_levy")
     assert captured["chains"] == ["rami_levy"]
     assert list(res["results"].keys()) == ["rami_levy"]
+
+
+@pytest.mark.asyncio
+async def test_basket_complete_chain_always_beats_cheaper_4_of_5_chain(tmp_path: Path) -> None:
+    """In regular basket comparison, a 5/5 chain must ALWAYS beat a cheaper 4/5 (80%) chain,
+    and an exact-brand miss must surface a substitute on ResolvedItem.substitutes."""
+    mem = GroceryMemory(tmp_path / "mem2.db")
+    reg = ProviderRegistry(max_concurrency=4)
+
+    def _pm(chain: ChainId, sku: str, name: str, price: float, score: float = 95.0) -> ProductMatch:
+        return ProductMatch(
+            chain=chain,
+            sku=sku,
+            name=name,
+            price_nis=price,
+            unit_price_nis=price,
+            unit_price_base="unit",
+            pack_size_base=1.0,
+            match_score=score,
+            product_url=f"https://example.com/{chain.value}/{sku}",
+        )
+
+    # Rami Levy has 4/5 items much cheaper, misses exact "קוטג' תנובה 5%" but has generic "קוטג' 5%" (טרה)
+    reg.register(_StubProvider(ChainId.RAMI_LEVY, "רמי לוי", {
+        "חלב 3%": [_pm(ChainId.RAMI_LEVY, "1", "חלב 3%", 5.0)],
+        "לחם אחיד": [_pm(ChainId.RAMI_LEVY, "2", "לחם אחיד", 6.0)],
+        "ביצים L": [_pm(ChainId.RAMI_LEVY, "3", "ביצים L", 11.0)],
+        "גבינה צהובה": [_pm(ChainId.RAMI_LEVY, "4", "גבינה צהובה", 15.0)],
+        "קוטג' 5%": [_pm(ChainId.RAMI_LEVY, "5sub", "קוטג' טרה 5%", 5.8, score=80.0)],
+    }))
+    # Shufersal has all 5/5 items slightly more expensive
+    reg.register(_StubProvider(ChainId.SHUFERSAL, "שופרסל", {
+        "חלב 3%": [_pm(ChainId.SHUFERSAL, "10", "חלב 3%", 7.0)],
+        "לחם אחיד": [_pm(ChainId.SHUFERSAL, "20", "לחם אחיד", 8.0)],
+        "ביצים L": [_pm(ChainId.SHUFERSAL, "30", "ביצים L", 14.0)],
+        "גבינה צהובה": [_pm(ChainId.SHUFERSAL, "40", "גבינה צהובה", 20.0)],
+        "קוטג' תנובה 5%": [_pm(ChainId.SHUFERSAL, "50", "קוטג' תנובה 5%", 6.9)],
+    }))
+
+    items = [
+        {"query": "חלב 3%"},
+        {"query": "לחם אחיד"},
+        {"query": "ביצים L"},
+        {"query": "גבינה צהובה"},
+        {"query": "קוטג' תנובה 5%", "generic_query": "קוטג' 5%", "brand": "תנובה"},
+    ]
+    res = await reg.resolve_basket(items, memory=mem, use_memory=False, allow_private_label=False, channel="in_store")
+    assert res.cheapest_apples_to_apples_chain == "shufersal"
+    assert res.chain_summaries[0].chain == ChainId.SHUFERSAL
+    assert res.chain_summaries[0].is_complete is True
+    assert res.chain_summaries[1].chain == ChainId.RAMI_LEVY
+    assert res.chain_summaries[1].missing_count == 1
+    assert res.chain_summaries[1].substitute_count == 1
+
+    cottage = next(it for it in res.items if "קוטג" in it.query)
+    assert "rami_levy" in cottage.missing_chains
+    assert "rami_levy" in cottage.substitutes
+    assert cottage.substitutes["rami_levy"].name == "קוטג' טרה 5%"

@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="he" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>השוואת סל קניות ומשלוח מיידי</title>
+  <script>
+    (function () {
+      function getCookie(name) {
+        var m = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+        return m ? decodeURIComponent(m[1]) : null;
+      }
+      function setSharedPref(name, val) {
+        try {
+          document.cookie = name + '=' + encodeURIComponent(val) + '; path=/; max-age=31536000; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+        } catch (e) {}
+        try { localStorage.setItem(name, val); } catch (e) {}
+      }
+      function getStoredPref(name) {
+        var c = getCookie(name);
+        if (c) return c;
+        try { return localStorage.getItem(name); } catch (e) { return null; }
+      }
+
+      var params = new URLSearchParams(location.search);
+      var qLang = params.get('lang');
+      var qTheme = params.get('theme');
+      var dirtyUrl = false;
+
+      var lang = null;
+      if (qLang === 'he' || qLang === 'en') {
+        lang = qLang;
+        setSharedPref('nanoclaw_lang', lang);
+        params.delete('lang');
+        dirtyUrl = true;
+      }
+      var theme = null;
+      if (qTheme === 'light' || qTheme === 'dark') {
+        theme = qTheme;
+        setSharedPref('nanoclaw_theme', theme);
+        params.delete('theme');
+        dirtyUrl = true;
+      }
+      if (dirtyUrl) {
+        var qs = params.toString();
+        var cleanUrl = location.pathname + (qs ? '?' + qs : '') + location.hash;
+        try { history.replaceState(null, '', cleanUrl); } catch (e) {}
+      }
+
+      if (!lang) {
+        var storedLang = getStoredPref('nanoclaw_lang');
+        lang = (storedLang === 'he' || storedLang === 'en') ? storedLang : 'he';
+      }
+      if (!theme) {
+        var storedTheme = getStoredPref('nanoclaw_theme');
+        theme = (storedTheme === 'light' || storedTheme === 'dark') ? storedTheme : 'dark';
+      }
+
+      var root = document.documentElement;
+      root.lang = lang;
+      root.dir = lang === 'he' ? 'rtl' : 'ltr';
+      root.dataset.theme = theme;
+      window.__NANOCLAW_INIT_PREFS__ = { lang: lang, theme: theme };
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">🛒</div>
+        <div>
+          <h1 data-i18n="brandTitle">השוואת סל קניות</h1>
+          <p class="subtitle" data-i18n="brandSubtitle">סופרמרקטים בישראל, ירקות ופירות טריים ומשלוח מיידי בזמן אמת (Wolt, Yango Deli ואקספרס)</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <div class="header-actions">
+          <a class="header-action-btn" id="portalAppsLink" href="/" data-i18n-title="appsLinkTitle">
+            <span aria-hidden="true">⊞</span>
+            <span data-i18n="appsLink">אפליקציות</span>
+          </a>
+          <button type="button" class="header-action-btn" id="langToggleBtn" aria-label="Switch language">English</button>
+          <button type="button" class="header-action-btn" id="themeToggleBtn" aria-label="Toggle theme">☀️ בהיר</button>
+        </div>
+        <div class="header-stats">
+          <span class="stat-pill stat-catalog" id="statCatalog" data-i18n="statCatalogLoading">📦 טוען קטלוג ישראלי…</span>
+          <span class="stat-pill stat-instant" id="statInstant" data-i18n="statInstantDefault">⚡ Wolt + Yango</span>
+          <span class="stat-pill" id="statChains" data-i18n="statChainsLoading">טוען רשתות…</span>
+          <span class="stat-pill stat-auth" id="statAuthed" data-i18n="statAuthedLoading">מחוברות: —</span>
+        </div>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" data-i18n-aria="mainSectionsAria" aria-label="מדורים ראשיים">
+      <button class="tab active" data-tab="basket" role="tab" aria-selected="true">
+        <span class="tab-label" data-i18n="tabBasket">השוואת סל</span>
+      </button>
+      <button class="tab tab-instant" data-tab="instant" role="tab" aria-selected="false">
+        <span class="tab-label" data-i18n="tabInstant">⚡ משלוח מיידי</span>
+      </button>
+      <button class="tab" data-tab="search" role="tab" aria-selected="false">
+        <span class="tab-label" data-i18n="tabSearch">חיפוש מוצר</span>
+      </button>
+      <button class="tab" data-tab="carts" role="tab" aria-selected="false">
+        <span class="tab-label" data-i18n="tabCarts">עגלות חיות</span>
+      </button>
+      <button class="tab" data-tab="memory" role="tab" aria-selected="false">
+        <span class="tab-label" data-i18n="tabMemory">זיכרון והיסטוריה</span>
+      </button>
+      <button class="tab" data-tab="chains" role="tab" aria-selected="false">
+        <span class="tab-label" data-i18n="tabChains">רשתות והנחות</span>
+      </button>
+    </nav>
+
+    <main class="content">
+      <!-- BASKET COMPARE TAB -->
+      <section class="panel active" id="panel-basket">
+        <form class="search-card" id="basketForm">
+          <div class="basket-head">
+            <label for="basketCatalogInput">
+              <span data-i18n="shoppingListLabel">רשימת קניות</span>
+              <span class="muted" id="basketListCountLabel">(0 פריטים — בחרו מהקטלוג הישראלי הסגור)</span>
+            </label>
+            <div class="basket-quick-btns">
+              <button type="button" class="chip chip-accent" id="basketBulkPasteBtn" data-i18n="btnBulkPaste">📋 הדבקת רשימה</button>
+              <button type="button" class="chip" id="loadSampleBtn" data-i18n="btnLoadSample">טען רשימה לדוגמה</button>
+              <button type="button" class="chip" id="loadLastCartBtn" data-i18n="btnLoadLastCart">טען עגלה אחרונה</button>
+              <button type="button" class="chip chip-wolt" id="jumpInstantFromBasketBtn" data-i18n="btnJumpInstant">⚡ השווה משלוח מיידי</button>
+              <button type="button" class="chip" id="clearBasketBtn" data-i18n="btnClear">נקה</button>
+            </div>
+          </div>
+
+          <div class="ac-wrap" id="basketAcWrap">
+            <div class="ac-input-row">
+              <span class="ac-icon" aria-hidden="true">🔍</span>
+              <input
+                type="text"
+                id="basketCatalogInput"
+                class="ac-input"
+                dir="auto"
+                autocomplete="off"
+                spellcheck="false"
+                data-i18n-placeholder="basketCatalogPlaceholder"
+                placeholder="הקלידו מוצר בעברית, באנגלית או ברקוד… למשל קוטג', חלב 3%, עגבניות, milk, 729…"
+              />
+              <button type="button" class="ac-clear hidden" id="basketAcClear" data-i18n-aria="clearSearchAria" aria-label="נקה חיפוש">✕</button>
+            </div>
+            <div class="ac-dropdown hidden" id="basketAcDropdown" role="listbox" data-i18n-aria="catalogSuggestionsAria" aria-label="הצעות מקטלוג המוצרים הישראלי"></div>
+          </div>
+
+          <div class="shopping-list-wrap" id="basketShoppingList"></div>
+
+          <div class="controls-row">
+            <div class="segmented" id="basketModeSeg" role="group" data-i18n-aria="comparisonEngineAria" aria-label="מנוע השוואה">
+              <button type="button" class="seg-btn active" data-mode="resolve" data-i18n="modeResolve">17 רשתות + פיצול ירקות</button>
+              <button type="button" class="seg-btn" data-mode="supermcp" data-i18n="modeSupermcp">מבצעי 32 רשתות (SuperMCP)</button>
+            </div>
+
+            <div class="segmented" id="basketChannelSeg" role="group" data-i18n-aria="channelAria" aria-label="ערוץ קנייה">
+              <button type="button" class="seg-btn active" data-channel="online" data-i18n="channelOnline">אונליין</button>
+              <button type="button" class="seg-btn" data-channel="in_store" data-i18n="channelInStore">בסניף</button>
+            </div>
+
+            <div class="field-inline">
+              <label for="basketCity" data-i18n="cityLabel">עיר:</label>
+              <input type="text" id="basketCity" value="תל אביב" dir="auto" />
+            </div>
+          </div>
+
+          <div class="controls-row">
+            <div class="toggles-group">
+              <label class="toggle-inline toggle-cheaper" data-i18n-title="allowCheaperTooltip" title="כשהאפשרות פעילה, הרשתות ישוו גם מותגים זולים יותר ומותגים פרטיים מאותו סוג וגודל. בטלו סימון כדי להשוות מותג/ברקוד מדויק בלבד.">
+                <input type="checkbox" id="basketPrivateLabel" />
+                <span><strong data-i18n="allowCheaperLabel">אפשר מותגים זולים יותר</strong></span>
+              </label>
+              <label class="toggle-inline" id="splitProduceWrap">
+                <input type="checkbox" id="basketSplitProduce" checked />
+                <span data-i18n="splitProduceLabel">פצל ירקות ופירות</span>
+              </label>
+              <label class="toggle-inline">
+                <input type="checkbox" id="basketApplyDiscounts" checked />
+                <span data-i18n="applyClubDiscountsLabel">החל הנחות מועדון</span>
+              </label>
+            </div>
+
+            <button type="submit" class="btn btn-primary" id="basketSubmitBtn" data-i18n="btnCompareBasket">השווה סל</button>
+          </div>
+        </form>
+
+        <div id="basketResults" class="results-area">
+          <div class="empty-state">
+            <div class="empty-icon">🧺</div>
+            <h2 data-i18n="basketEmptyTitle">השוו את כל רשימת הקניות בלחיצה אחת</h2>
+            <p data-i18n-html="basketEmptyDesc">הוסיפו מוצרים למעלה כדי להשוות מחירים מנורמלים ליחידה, דמי משלוח, מבצעים פעילים והנחות מועדון בין רשתות השיווק וחנויות הירקות והפירות בישראל — או עברו ללשונית <strong>⚡ משלוח מיידי</strong> להשוואה בזמן אמת ב-Wolt ו-Yango Deli.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- INSTANT DELIVERY COMPARE TAB -->
+      <section class="panel" id="panel-instant">
+        <div class="instant-status-strip" id="instantStatusStrip">
+          <div class="status-chip status-wolt">
+            <span class="dot dot-wolt"></span>
+            <span id="instantWoltStatus" data-i18n="instantWoltDiscovering">מאתר חנויות Wolt קרובות…</span>
+          </div>
+          <div class="status-chip status-yango">
+            <span class="dot dot-yango"></span>
+            <span id="instantYangoStatus" data-i18n="instantYangoChecking">בודק זמינות Yango Deli…</span>
+          </div>
+          <div class="status-chip status-direct">
+            <span class="dot dot-direct"></span>
+            <span id="instantDirectStatus" data-i18n="instantDirectStrip">אקספרס ישיר: טיב טעם · סופר יודה · נוי השדה</span>
+          </div>
+        </div>
+
+        <form class="search-card search-card-instant" id="instantForm">
+          <div class="basket-head">
+            <label for="instantCatalogInput">
+              <span data-i18n="instantListLabel">⚡ רשימת קניות למשלוח מיידי</span>
+              <span class="muted" id="instantListCountLabel">(0 פריטים — מסונכרן עם הסל)</span>
+            </label>
+            <div class="basket-quick-btns">
+              <button type="button" class="chip chip-accent" id="instantBulkPasteBtn" data-i18n="btnBulkPaste">📋 הדבקת רשימה</button>
+              <button type="button" class="chip" id="instantPresetTopup" data-i18n="presetTopup">⚡ השלמת קניות</button>
+              <button type="button" class="chip" id="instantPresetWeekend" data-i18n="presetWeekend">🌙 לילה / שבת</button>
+              <button type="button" class="chip" id="instantPresetFull" data-i18n="presetFull">🧺 סל מלא</button>
+              <button type="button" class="chip" id="instantLoadLastBtn" data-i18n="btnLoadLastCart">טען עגלה אחרונה</button>
+              <button type="button" class="chip" id="instantClearBtn" data-i18n="btnClear">נקה</button>
+            </div>
+          </div>
+
+          <div class="ac-wrap" id="instantAcWrap">
+            <div class="ac-input-row">
+              <span class="ac-icon" aria-hidden="true">🔍</span>
+              <input
+                type="text"
+                id="instantCatalogInput"
+                class="ac-input"
+                dir="auto"
+                autocomplete="off"
+                spellcheck="false"
+                data-i18n-placeholder="instantCatalogPlaceholder"
+                placeholder="חפשו בקטלוג הישראלי להוספת מוצרים… למשל חלב 3%, קוטג', אבוקדו, במבה…"
+              />
+              <button type="button" class="ac-clear hidden" id="instantAcClear" data-i18n-aria="clearSearchAria" aria-label="נקה חיפוש">✕</button>
+            </div>
+            <div class="ac-dropdown hidden" id="instantAcDropdown" role="listbox" data-i18n-aria="catalogSuggestionsAria" aria-label="הצעות מקטלוג המוצרים הישראלי"></div>
+          </div>
+
+          <div class="shopping-list-wrap" id="instantShoppingList"></div>
+
+          <!-- Location & Venue Scope Row -->
+          <div class="controls-row">
+            <div class="instant-loc-group">
+              <div class="field-inline">
+                <label for="instantCity" data-i18n="areaLabel">אזור:</label>
+                <select id="instantCity" class="select-input">
+                  <option value="תל אביב" data-he="תל אביב" data-en="Tel Aviv" selected>תל אביב</option>
+                  <option value="גבעתיים" data-he="גבעתיים" data-en="Givatayim">גבעתיים</option>
+                  <option value="רמת גן" data-he="רמת גן" data-en="Ramat Gan">רמת גן</option>
+                  <option value="הרצליה" data-he="הרצליה" data-en="Herzliya">הרצליה</option>
+                  <option value="רעננה" data-he="רעננה" data-en="Ra'anana">רעננה</option>
+                  <option value="כפר סבא" data-he="כפר סבא" data-en="Kfar Saba">כפר סבא</option>
+                  <option value="פתח תקווה" data-he="פתח תקווה" data-en="Petah Tikva">פתח תקווה</option>
+                  <option value="ראשון לציון" data-he="ראשון לציון" data-en="Rishon LeZion">ראשון לציון</option>
+                  <option value="חולון" data-he="חולון" data-en="Holon">חולון</option>
+                  <option value="בת ים" data-he="בת ים" data-en="Bat Yam">בת ים</option>
+                  <option value="חיפה" data-he="חיפה" data-en="Haifa">חיפה</option>
+                  <option value="ירושלים" data-he="ירושלים" data-en="Jerusalem">ירושלים</option>
+                  <option value="נתניה" data-he="נתניה" data-en="Netanya">נתניה</option>
+                  <option value="מודיעין" data-he="מודיעין" data-en="Modi'in">מודיעין</option>
+                  <option value="באר שבע" data-he="באר שבע" data-en="Be'er Sheva">באר שבע</option>
+                </select>
+              </div>
+              <button type="button" class="chip" id="instantGeoBtn" data-i18n-title="geoTooltip" title="שימוש ב-GPS של הדפדפן לטווח מדויק של Wolt ו-Yango Deli" data-i18n="btnUseLocation">📍 המיקום שלי</button>
+              <span class="muted hidden ltr-iso" id="instantCoordsLabel" dir="ltr" style="font-size:0.78rem;"></span>
+            </div>
+
+            <div class="instant-loc-group">
+              <div class="field-inline">
+                <label for="instantMaxWolt" data-i18n="woltStoresLabel">חנויות Wolt:</label>
+                <select id="instantMaxWolt" class="select-input select-sm">
+                  <option value="5" data-i18n="top5">5 מובילות</option>
+                  <option value="7" data-i18n="top7" selected>7 מובילות</option>
+                  <option value="10" data-i18n="top10">10 מובילות</option>
+                </select>
+              </div>
+              <button type="button" class="chip chip-wolt" id="toggleVenuePickerBtn">בחירת חנויות Wolt ▾</button>
+            </div>
+          </div>
+
+          <!-- Expandable Wolt Live Venue Picker -->
+          <div id="instantVenuePickerWrap" class="venue-picker hidden">
+            <div class="venue-picker-head">
+              <div>
+                <strong data-i18n="venuePickerTitle">בחרו חנויות Wolt ספציפיות בסביבה</strong>
+                <span class="muted" style="font-size:0.78rem;" data-i18n="venuePickerHint"> — השאירו ללא סימון לבחירה אוטומטית של החנויות הפתוחות המובילות</span>
+              </div>
+              <div class="basket-quick-btns">
+                <button type="button" class="chip" id="venuePickerAutoBtn" data-i18n="btnAutoPick">בחירה אוטומטית</button>
+                <button type="button" class="chip" id="venuePickerRefreshBtn" data-i18n="btnRefreshNearby">רענן חנויות קרובות</button>
+              </div>
+            </div>
+            <div id="instantVenuePickerGrid" class="venue-picker-grid"></div>
+          </div>
+
+          <!-- Platform Filter Chips -->
+          <div class="controls-row">
+            <div class="chip-group" id="instantPlatformChips">
+              <span class="chip-label" data-i18n="platformsLabel">פלטפורמות:</span>
+              <button type="button" class="chip chip-wolt active" data-plat="wolt_market" data-i18n="platWoltMarket">Wolt Market</button>
+              <button type="button" class="chip chip-wolt active" data-plat="wolt_chains" data-i18n="platWoltChains">סופרים ב-Wolt</button>
+              <button type="button" class="chip chip-yango active" data-plat="yango_deli" data-i18n="platYangoDeli">Yango Deli</button>
+              <button type="button" class="chip chip-direct active" data-plat="direct_express" data-i18n="platDirectExpress">אקספרס ישיר</button>
+              <button type="button" class="chip" data-plat="good_pharm" data-i18n="platGoodPharm">Good Pharm</button>
+              <button type="button" class="chip active" data-plat="scheduled_benchmark" data-i18n="platScheduled">השוואה למשלוח מתוזמן</button>
+            </div>
+
+            <div class="segmented" id="instantSortSeg" role="group" data-i18n-aria="sortInstantAria" aria-label="מיון תוצאות משלוח מיידי">
+              <button type="button" class="seg-btn active" data-sort="value" data-i18n="sortValue">הכי משתלם</button>
+              <button type="button" class="seg-btn" data-sort="fastest" data-i18n="sortFastest">⚡ הכי מהיר</button>
+              <button type="button" class="seg-btn" data-sort="coverage" data-i18n="sortCoverage">כיסוי סל</button>
+              <button type="button" class="seg-btn" data-sort="subtotal" data-i18n="sortSubtotal">מוצרים בלבד</button>
+            </div>
+          </div>
+
+          <!-- Options & Submit -->
+          <div class="controls-row">
+            <div class="toggles-group">
+              <label class="toggle-inline toggle-wolt-plus">
+                <input type="checkbox" id="instantWoltPlus" />
+                <span data-i18n-html="woltPlusLabel"><strong>Wolt+</strong> (משלוח <span class="ltr-iso" dir="ltr">₪0</span> מעל המינימום)</span>
+              </label>
+              <label class="toggle-inline">
+                <input type="checkbox" id="instantApplyDiscounts" />
+                <span><span data-i18n="applyVouchersLabel">החל שוברי מועדון</span> <span id="instantVoucherHint" class="muted"></span></span>
+              </label>
+              <label class="toggle-inline toggle-cheaper" data-i18n-title="allowCheaperTooltip" title="כשהאפשרות פעילה, החנויות ישוו גם מותגים זולים יותר ומותגים פרטיים מאותו סוג וגודל. בטלו סימון כדי להשוות מותג/ברקוד מדויק בלבד.">
+                <input type="checkbox" id="instantPrivateLabel" />
+                <span><strong data-i18n="allowCheaperLabel">אפשר מותגים זולים יותר</strong></span>
+              </label>
+            </div>
+
+            <button type="submit" class="btn btn-instant" id="instantSubmitBtn" data-i18n="btnCompareInstant">⚡ השווה משלוח מיידי</button>
+          </div>
+        </form>
+
+        <div id="instantResults" class="results-area">
+          <div class="empty-state instant-empty">
+            <div class="empty-icon">⚡</div>
+            <h2 data-i18n="instantEmptyTitle">השוו משלוחי מכולת מיידיים בזמן אמת</h2>
+            <p data-i18n-html="instantEmptyDesc">השוואה חיה ראש-בראש בין <strong>Wolt Market</strong>, <strong>סופרמרקטים קרובים ב-Wolt</strong> (AM:PM, שופרסל, טיב טעם, רמי לוי בשכונה, סופר יודה, ויקטורי, קרפור, SPAR), <strong>Yango Deli</strong> ו<strong>אקספרס ישיר</strong> — כולל זמני הגעה, דמי משלוח לפי מרחק, חיסכון Wolt+, עמלת שירות 5%, מבצעים וקישורים ישירים להזמנה.</p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-instant btn-sm" id="instantQuickDemoBtn" data-i18n="btnQuickDemo">נסו דמו להשלמת קניות ⚡</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SEARCH TAB -->
+      <section class="panel" id="panel-search">
+        <form class="search-card" id="searchForm">
+          <div class="form-row">
+            <div class="field field-grow">
+              <label for="searchQuery">
+                <span data-i18n="searchProductLabel">שם המוצר</span>
+                <span class="muted" data-i18n="searchProductHint">(הקלידו להצעות מיידיות מהקטלוג הישראלי)</span>
+              </label>
+              <div class="ac-wrap" id="searchAcWrap">
+                <input
+                  type="text"
+                  id="searchQuery"
+                  dir="auto"
+                  autocomplete="off"
+                  data-i18n-placeholder="searchQueryPlaceholder"
+                  placeholder="למשל חלב 3%, קוטג' תנובה, אבוקדו, קפה נמס…"
+                  required
+                />
+                <div class="ac-dropdown hidden" id="searchAcDropdown" role="listbox"></div>
+              </div>
+            </div>
+            <div class="field field-sm">
+              <label for="searchBrand" data-i18n="searchBrandLabel">מותג מועדף (אופציונלי)</label>
+              <input type="text" id="searchBrand" dir="auto" data-i18n-placeholder="searchBrandPlaceholder" placeholder="למשל תנובה" />
+            </div>
+            <div class="field field-sm">
+              <label for="searchBarcode" data-i18n="searchBarcodeLabel">ברקוד (אופציונלי)</label>
+              <input type="text" id="searchBarcode" dir="ltr" placeholder="7290…" />
+            </div>
+            <div class="field field-submit">
+              <label>&nbsp;</label>
+              <button type="submit" class="btn btn-primary" id="searchSubmitBtn" data-i18n="btnSearch">חיפוש</button>
+            </div>
+          </div>
+
+          <div class="controls-row">
+            <div class="segmented" id="searchCatSeg">
+              <button type="button" class="seg-btn active" data-cat="supermarket" data-i18n="searchCatSupermarket">סופרים (10)</button>
+              <button type="button" class="seg-btn" data-cat="instant" data-i18n="searchCatInstant">⚡ מיידי (Wolt + Yango)</button>
+              <button type="button" class="seg-btn" data-cat="produce" data-i18n="searchCatProduce">ירקות ופירות (7)</button>
+              <button type="button" class="seg-btn" data-cat="all" data-i18n="searchCatAll">כל 17 הרשתות</button>
+            </div>
+            <div class="segmented" id="searchSortSeg">
+              <button type="button" class="seg-btn active" data-sort="price" data-i18n="searchSortPrice">הכי זול קודם</button>
+              <button type="button" class="seg-btn" data-sort="chain" data-i18n="searchSortChain">קבץ לפי חנות</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="searchResults" class="results-area">
+          <div class="empty-state">
+            <div class="empty-icon">🔍</div>
+            <h2 data-i18n="searchEmptyTitle">חיפוש חי ברשתות השיווק ובמשלוח המיידי</h2>
+            <p data-i18n="searchEmptyDesc">חפשו כל מוצר מכולת או ירקות ופירות טריים ברשתות השיווק בישראל או בפלטפורמות המשלוח המיידי (Wolt + Yango Deli) במקביל, כולל מחיר מנורמל ליחידה וקישור ישיר למוצר.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- LIVE CARTS TAB -->
+      <section class="panel" id="panel-carts">
+        <div class="search-card">
+          <div class="controls-row" style="margin-top:0;padding-top:0;border-top:none;">
+            <div class="chip-group" id="cartChainChips">
+              <span class="chip-label" data-i18n="selectChainLabel">בחרו רשת:</span>
+              <button type="button" class="chip active" data-chain="rami_levy" data-i18n="chainRamiLevy">רמי לוי</button>
+              <button type="button" class="chip" data-chain="shufersal" data-i18n="chainShufersal">שופרסל</button>
+              <button type="button" class="chip" data-chain="tiv_taam" data-i18n="chainTivTaam">טיב טעם</button>
+              <button type="button" class="chip" data-chain="wolt_market" data-i18n="chainWoltMarket">Wolt Market</button>
+            </div>
+            <div class="basket-quick-btns">
+              <button type="button" class="btn btn-primary btn-sm" id="inspectCartBtn" data-i18n="btnInspectCart">בדוק עגלה חיה</button>
+              <button type="button" class="btn btn-danger btn-sm" id="clearLiveCartBtn" data-i18n="btnClearCart">רוקן עגלה</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="cartResults" class="results-area">
+          <div class="empty-state">
+            <div class="empty-icon">🛍️</div>
+            <h2 data-i18n="cartsEmptyTitle">צפייה בעגלות החיות שלכם ברשתות</h2>
+            <p data-i18n-html="cartsEmptyDesc">בחרו רשת מחוברת למעלה ולחצו על <strong>בדוק עגלה חיה</strong> כדי לצפות בפריטים ובסכום הביניים הנוכחי. לעולם לא מתבצע תשלום אוטומטי.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- MEMORY & HISTORY TAB -->
+      <section class="panel" id="panel-memory">
+        <div class="sources-header">
+          <div>
+            <h2 data-i18n="memoryTitle">זיכרון משק הבית והיסטוריית עגלות</h2>
+            <p class="muted" data-i18n="memorySubtitle">העדפות מוצרים שמורות, כללי תזונה והיסטוריית מילוי עגלות</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="refreshMemoryBtn" data-i18n="btnRefresh">רענן</button>
+        </div>
+
+        <div id="memoryRulesWrap"></div>
+
+        <div class="section-head">
+          <h3 data-i18n="savedPrefsTitle">העדפות מוצרים שמורות</h3>
+          <input type="text" id="memorySearch" dir="auto" data-i18n-placeholder="memorySearchPlaceholder" placeholder="סנן פריטים שמורים…" style="max-width:260px;padding:0.4rem 0.75rem;font-size:0.84rem;" />
+        </div>
+        <div id="memoryItemsWrap" class="table-wrap"></div>
+
+        <div class="section-head" style="margin-top:1.75rem;">
+          <h3 data-i18n="recentCartsTitle">עגלות שמולאו לאחרונה</h3>
+        </div>
+        <div id="memoryHistoryWrap" class="deals-grid"></div>
+      </section>
+
+      <!-- CHAINS & DISCOUNTS TAB -->
+      <section class="panel" id="panel-chains">
+        <div class="sources-header">
+          <div>
+            <h2 data-i18n="chainsTitle">רשתות מחוברות והנחות מועדון</h2>
+            <p class="muted" data-i18n="chainsSubtitle">סטטוס חיבור חי, פרטי סניף ושוברי מועדון שמורים מ-fid-mcp</p>
+          </div>
+          <div class="basket-quick-btns">
+            <button type="button" class="btn btn-ghost btn-sm" id="refreshCatalogBtn" data-i18n="btnRefreshCatalog">רענן קטלוג ישראלי</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="refreshChainsBtn" data-i18n="btnRefreshStatus">רענן סטטוס</button>
+            <button type="button" class="btn btn-primary btn-sm" id="refreshDiscountsBtn" data-i18n="btnRefreshDiscounts">רענן הנחות מועדון</button>
+          </div>
+        </div>
+
+        <div id="chainsSupermarketWrap"></div>
+        <div id="chainsProduceWrap" style="margin-top:1.5rem;"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- CART FILL / INSTANT HANDOFF MODAL -->
+  <div class="modal-backdrop hidden" id="fillModal" role="dialog" aria-modal="true" aria-labelledby="fillModalTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <span class="badge badge-double" id="fillModalBadge" data-i18n="safeModeBadge">מצב בטוח — לעולם לא מבצע תשלום</span>
+          <h2 id="fillModalTitle" data-i18n="fillCartDefaultTitle">מילוי עגלה</h2>
+        </div>
+        <button type="button" class="icon-btn" id="fillModalClose" data-i18n-aria="closeAria" aria-label="סגור">✕</button>
+      </div>
+      <div class="modal-body" id="fillModalBody"></div>
+      <div class="modal-foot" id="fillModalFoot"></div>
+    </div>
+  </div>
+
+  <!-- BULK PASTE & CATALOG MATCH MODAL -->
+  <div class="modal-backdrop hidden" id="bulkModal" role="dialog" aria-modal="true" aria-labelledby="bulkModalTitle">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <div>
+          <span class="badge badge-blue" data-i18n="bulkModalBadge">התאמה אוטומטית לקטלוג הישראלי הסגור</span>
+          <h2 id="bulkModalTitle" data-i18n="bulkModalTitle">📋 הדבקת רשימת קניות</h2>
+        </div>
+        <button type="button" class="icon-btn" id="bulkModalClose" data-i18n-aria="closeAria" aria-label="סגור">✕</button>
+      </div>
+      <div class="modal-body" id="bulkModalBody">
+        <div id="bulkInputStep">
+          <p class="muted" style="margin:0 0 0.65rem;font-size:0.86rem;" data-i18n-html="bulkInstructions">
+            הדביקו את רשימת הקניות שלכם (מוצר אחד בכל שורה — בעברית או באנגלית, עם כמויות כמו <code>x2</code> או <code>1 ק&quot;ג</code>). כל שורה תותאם למוצרים אמיתיים מהקטלוג הישראלי כדי שתוכלו לעבור ולהחליף לפני ההוספה.
+          </p>
+          <textarea
+            id="bulkPasteTextarea"
+            rows="8"
+            dir="auto"
+            placeholder="חלב 3% x2&#10;קוטג' תנובה 5%&#10;לחם אחיד פרוס&#10;ביצים L&#10;עגבניות 1 ק&quot;ג&#10;מלפפונים 1 ק&quot;ג&#10;בננות 1 ק&quot;ג"
+          ></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;margin-top:0.75rem;flex-wrap:wrap;">
+            <label class="toggle-inline">
+              <input type="checkbox" id="bulkReplaceExisting" />
+              <span data-i18n="bulkReplaceLabel">החלף את רשימת הקניות הנוכחית</span>
+            </label>
+            <button type="button" class="btn btn-primary" id="bulkMatchBtn" data-i18n="btnBulkMatch">התאם שורות לקטלוג הישראלי ←</button>
+          </div>
+        </div>
+        <div id="bulkReviewStep" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.7rem;flex-wrap:wrap;">
+            <div id="bulkReviewSummary" class="muted" style="font-size:0.85rem;"></div>
+            <button type="button" class="btn btn-ghost btn-sm" id="bulkBackBtn" data-i18n="btnBulkBack">→ ערוך טקסט שהודבק</button>
+          </div>
+          <div id="bulkReviewList" class="bulk-review-list"></div>
+        </div>
+      </div>
+      <div class="modal-foot" id="bulkModalFoot">
+        <button type="button" class="btn btn-ghost" id="bulkCancelBtn" data-i18n="btnCancel">ביטול</button>
+        <button type="button" class="btn btn-primary hidden" id="bulkConfirmAddBtn" data-i18n="btnBulkConfirm">הוסף פריטים מותאמים לרשימה</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="/static/app.js?v=8"></script>
+</body>
+</html>

@@ -29,8 +29,10 @@ from .adapters import (
     WoltMarketProvider,
     YochananofProvider,
 )
+from .catalog import IsraeliCatalog
 from .config import GroceriesConfig
 from .discounts import CHAIN_FID_QUERIES, DiscountCache
+from .instant import InstantComparisonEngine
 from .models import CartItemRequest, ChainCategory
 from .observability import SpanTimer, TraceLogger, new_trace_id
 from .preferences import GroceryMemory
@@ -53,6 +55,7 @@ _cfg = GroceriesConfig.load()
 _tracer = TraceLogger(_cfg.logs_dir)
 _sessions = SessionStore(_cfg.sessions_dir)
 _memory = GroceryMemory(_cfg.db_path)
+_catalog = IsraeliCatalog(_cfg.state_dir / "catalog.db")
 _supermcp = SuperMcpClient(
     url=_cfg.supermcp_url,
     enabled=_cfg.supermcp_enabled,
@@ -90,6 +93,14 @@ _registry.register(MeshekMellerProvider(_cfg, _sessions))
 _registry.register(TzahileProvider(_cfg, _sessions))
 _registry.register(CarmellaProvider(_cfg, _sessions))
 _registry.register(ShookitProvider(_cfg, _sessions))
+
+_instant = InstantComparisonEngine(
+    config=_cfg,
+    registry=_registry,
+    memory=_memory,
+    discounts=_discounts,
+    tracer=_tracer,
+)
 
 
 @mcp.tool()
@@ -626,7 +637,7 @@ def _clean_cart_item_query(name: str, *, is_private_label: bool = False) -> str:
 @mcp.tool()
 async def grocery_compare_supermcp(
     items: list[str | dict[str, Any]],
-    city: str = "",
+    city: str = "Tel Aviv",
     include_club: bool = True,
     include_coupon: bool = True,
     apply_fid_discounts: bool = True,
@@ -650,7 +661,7 @@ async def grocery_compare_supermcp(
         trace_id=trace_id,
         tool="grocery_compare_supermcp",
         item_count=len(items or []),
-        city=city or _cfg.default_city,
+        city=city,
         include_club=include_club,
         include_coupon=include_coupon,
     )
@@ -666,7 +677,7 @@ async def grocery_compare_supermcp(
         res, disc_snap = await asyncio.gather(
             _supermcp.compare_basket_compact(
                 items,
-                city=city or _cfg.default_city,
+                city=city,
                 include_club=include_club,
                 include_coupon=include_coupon,
                 allow_private_label=allow_private_label,
@@ -676,24 +687,58 @@ async def grocery_compare_supermcp(
             ),
             _get_disc(),
         )
-        if res.get("ok") and disc_snap:
-            for plan in res.get("plans") or []:
-                cid = plan.get("canonical_chain")
-                base_amt = plan.get("items_comparable_subtotal_nis") or plan.get("items_subtotal_nis")
-                deliv_tot = plan.get("delivered_comparable_total_nis")
-                if cid and isinstance(base_amt, (int, float)) and base_amt > 0:
-                    q = _discounts.best_quote_from_snapshot(
-                        disc_snap,
-                        cid,
-                        purchase_amount_nis=float(base_amt),
-                        channel="online",
-                    )
-                    if q is not None:
-                        plan["best_club_name"] = q.club_name
-                        plan["best_club_discount_nis"] = q.discount_nis
-                        plan["best_club_offer_title"] = q.title
-                        if isinstance(deliv_tot, (int, float)) and q.discount_nis > 0:
-                            plan["net_after_club_nis"] = round(max(0.0, float(deliv_tot) - q.discount_nis), 2)
+        if res.get("ok") and res.get("plans"):
+            for plan in res["plans"]:
+                if disc_snap:
+                    cid = plan.get("canonical_chain")
+                    base_amt = plan.get("items_comparable_subtotal_nis") or plan.get("items_subtotal_nis")
+                    deliv_tot = plan.get("delivered_comparable_total_nis")
+                    if cid and isinstance(base_amt, (int, float)) and base_amt > 0:
+                        q = _discounts.best_quote_from_snapshot(
+                            disc_snap,
+                            cid,
+                            purchase_amount_nis=float(base_amt),
+                            channel="online",
+                        )
+                        if q is not None:
+                            plan["best_club_name"] = q.club_name
+                            plan["best_club_discount_nis"] = q.discount_nis
+                            plan["best_club_offer_title"] = q.title
+                            if isinstance(deliv_tot, (int, float)) and q.discount_nis > 0:
+                                plan["net_after_club_nis"] = round(max(0.0, float(deliv_tot) - q.discount_nis), 2)
+                req_n = int(plan.get("requested_lines") or len(items) or 0)
+                priced_n = int(plan.get("priced_lines") or 0)
+                miss_list = plan.get("missing_items") or []
+                miss_cnt = max(0, req_n - priced_n, len(miss_list))
+                plan["missing_count"] = miss_cnt
+                plan["is_complete"] = (miss_cnt == 0 and priced_n > 0)
+
+            def _smcp_sort_key(p: dict[str, Any]) -> tuple[Any, ...]:
+                priced_n = int(p.get("priced_lines") or 0)
+                miss_cnt = int(p.get("missing_count") or 0)
+                below_min = (p.get("meets_minimum") is False)
+                sub = float(p.get("items_subtotal_nis") or 0.0)
+                min_ord = float(p.get("minimum_order_nis") or 0.0)
+                gap = max(0.0, min_ord - sub) if below_min else 0.0
+                if priced_n == 0:
+                    tier = 4
+                elif miss_cnt == 0:
+                    if not below_min:
+                        tier = 0
+                    elif gap <= max(60.0, sub * 0.5):
+                        tier = 1
+                    else:
+                        tier = 3
+                else:
+                    tier = 2 if not below_min else 3
+                net = p.get("net_after_club_nis")
+                if not isinstance(net, (int, float)):
+                    net = p.get("delivered_comparable_total_nis")
+                if not isinstance(net, (int, float)):
+                    net = p.get("items_subtotal_nis")
+                return (tier, miss_cnt, float(net) if isinstance(net, (int, float)) else 1e9)
+
+            res["plans"].sort(key=_smcp_sort_key)
         res["trace_id"] = trace_id
         _tracer.log(
             "tool.result",
@@ -721,7 +766,7 @@ async def grocery_audit_cart(
     official_total_with_delivery_nis: float | None = None,
     total_savings_nis: float | None = None,
     delivery_fee_nis: float | None = None,
-    city: str = "",
+    city: str = "Tel Aviv",
     compare_chains: list[str] | None = None,
     include_supermcp: bool = True,
     apply_discounts: bool = True,
@@ -936,7 +981,7 @@ async def grocery_audit_cart(
             try:
                 return await _supermcp.compare_basket_compact(
                     structured_for_resolve,
-                    city=city or _cfg.default_city,
+                    city=city,
                     include_club=True,
                     include_coupon=True,
                     allow_private_label=allow_private_label,
@@ -959,7 +1004,7 @@ async def grocery_audit_cart(
             if not _supermcp.enabled:
                 return {}
             try:
-                return await _supermcp.get_delivery_terms(city=city or _cfg.default_city, trace_id=trace_id)
+                return await _supermcp.get_delivery_terms(city=city, trace_id=trace_id)
             except Exception:
                 return {}
 
@@ -1526,7 +1571,7 @@ async def grocery_preferences(
     - get: return household rules + saved product SKU mappings
     - save_item: remember a preferred brand/barcode/chain_skus for a query (e.g. 'חלב 3%')
     - delete_item: remove a saved product mapping
-    - set_rule: update a household rule (e.g. vegetarian_member, preferred_chains)
+    - set_rule: update a household rule (e.g. preferred_chains, city)
     - history: return recent filled carts for fast weekly restocking
     """
     trace_id = new_trace_id()
@@ -1661,6 +1706,122 @@ async def grocery_discounts(
         "deals": quotes,
         "trace_id": trace_id,
     }
+
+
+@mcp.tool()
+async def grocery_instant_venues(
+    city: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    limit_wolt: int = 24,
+) -> dict[str, Any]:
+    """Discover live instant grocery delivery platforms & venues near a location (Wolt Market, Wolt supermarkets, Yango Deli, Direct Express)."""
+    return await _instant.list_venues(city=city, lat=lat, lon=lon, limit_wolt=limit_wolt)
+
+
+@mcp.tool()
+async def grocery_instant_search(
+    query: str,
+    city: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    max_wolt_venues: int = 6,
+    preferred_brand: str | None = None,
+    limit_per_venue: int = 4,
+) -> dict[str, Any]:
+    """Search a single grocery item across live instant delivery venues (Wolt venues, Yango Deli, Direct Express) with prices and ETAs."""
+    return await _instant.search_single(
+        query,
+        city=city,
+        lat=lat,
+        lon=lon,
+        max_wolt_venues=max_wolt_venues,
+        preferred_brand=preferred_brand,
+        limit_per_venue=limit_per_venue,
+    )
+
+
+@mcp.tool()
+async def grocery_instant_compare(
+    items: list[str | dict[str, Any]],
+    city: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    wolt_plus: bool = False,
+    include_wolt_market: bool = True,
+    include_wolt_chains: bool = True,
+    include_yango_deli: bool = True,
+    include_direct_express: bool = True,
+    include_good_pharm: bool = False,
+    include_scheduled_benchmark: bool = True,
+    selected_wolt_slugs: list[str] | None = None,
+    max_wolt_venues: int = 6,
+    sort_by: str = "value",
+    apply_discounts: bool = True,
+    allow_private_label: bool = True,
+    check_dietary: bool = True,
+) -> dict[str, Any]:
+    """Compare an instant grocery basket across Wolt (Wolt Market + partner supermarkets), Yango Deli, and Direct Express platforms."""
+    res = await _instant.compare_basket(
+        items,
+        city=city,
+        lat=lat,
+        lon=lon,
+        wolt_plus=wolt_plus,
+        include_wolt_market=include_wolt_market,
+        include_wolt_chains=include_wolt_chains,
+        include_yango_deli=include_yango_deli,
+        include_direct_express=include_direct_express,
+        include_good_pharm=include_good_pharm,
+        include_scheduled_benchmark=include_scheduled_benchmark,
+        selected_wolt_slugs=selected_wolt_slugs,
+        max_wolt_venues=max_wolt_venues,
+        sort_by=sort_by,  # type: ignore[arg-type]
+        apply_discounts=apply_discounts,
+        allow_private_label=allow_private_label,
+        check_dietary=check_dietary,
+    )
+    return res.model_dump(exclude_none=True)
+
+
+@mcp.tool()
+async def grocery_catalog_status() -> dict[str, Any]:
+    """Return status and statistics of the local canonical Israeli grocery catalog (Price Transparency Law feeds)."""
+    return _catalog.get_meta()
+
+
+@mcp.tool()
+async def grocery_catalog_search(
+    query: str,
+    limit: int = 15,
+    include_produce: bool = True,
+) -> dict[str, Any]:
+    """Instant (<10ms) typeahead search over the closed canonical Israeli grocery catalog (50k+ real products + produce)."""
+    items = _catalog.search(query, limit=limit, include_produce=include_produce)
+    return {
+        "query": query,
+        "count": len(items),
+        "items": items,
+    }
+
+
+@mcp.tool()
+async def grocery_catalog_match_bulk(
+    lines: list[str],
+    alts_limit: int = 4,
+) -> dict[str, Any]:
+    """Auto-match bulk pasted shopping list lines into closed-catalog Israeli grocery items with alternatives."""
+    matched = _catalog.match_bulk(lines, alts_limit=alts_limit)
+    return {
+        "count": len(matched),
+        "matches": matched,
+    }
+
+
+@mcp.tool()
+async def grocery_catalog_refresh() -> dict[str, Any]:
+    """Refresh the local canonical Israeli grocery catalog from official daily Price Transparency Law feeds (8 chains)."""
+    return await _catalog.refresh()
 
 
 @mcp.tool()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from statistics import median
 from typing import Any
 
@@ -24,6 +25,7 @@ from ..preferences import GroceryMemory
 from ..supermcp_client import DeliveryTerms, SuperMcpClient
 from .base import (
     GroceryProvider,
+    build_substitute_queries,
     classify_basket_items,
     detect_specified_brand,
     infer_barcode_from_shufersal_sku,
@@ -183,7 +185,7 @@ class ProviderRegistry:
         overall_timer = SpanTimer()
         providers = self.selected(chains, category=category)
         rules = memory.get_rules()
-        veg_enabled = bool((rules.get("vegetarian_member") or {}).get("enabled", True)) and check_dietary
+        veg_enabled = bool((rules.get("vegetarian_member") or {}).get("enabled", False)) and check_dietary
         city = str(rules.get("city") or self._default_city)
 
         # Fetch chain statuses, delivery terms, and cached club discounts in parallel
@@ -208,7 +210,7 @@ class ProviderRegistry:
                         min_order_nis=min_ord,
                         free_delivery_threshold_nis=free_th,
                         service_fee_note=note,
-                        source="store_policy_default",
+                        source="store_policy",
                     )
                 elif cid not in terms and cid in SUPERMARKET_DELIVERY_DEFAULTS:
                     fee, min_ord, free_th, note = SUPERMARKET_DELIVERY_DEFAULTS[cid]
@@ -252,14 +254,19 @@ class ProviderRegistry:
 
         # Deduplicate identical normalized queries in raw_items (summing quantities).
         # Accepts either free-text strings ("חלב 3% x2") OR structured dicts
-        # ({"query": "...", "name": "...", "barcode": "729...", "quantity": 2, "brand": "..."}).
-        dedup_entries: list[tuple[str, Any, str | None, str | None]] = []
+        # ({"query": "...", "name": "...", "generic_query": "...", "barcode": "729...", "quantity": 2, "brand": "...", "lock_brand": false}).
+        dedup_entries: list[tuple[str, Any, str | None, str | None, str | None, bool | None]] = []
         seen_by_key: dict[tuple[str, str, str], int] = {}
         for raw_entry in raw_items:
             explicit_bc: str | None = None
             explicit_brand: str | None = None
+            generic_query: str | None = None
+            lock_brand_flag: bool | None = None
             if isinstance(raw_entry, dict):
                 raw_text = str(raw_entry.get("query") or raw_entry.get("name") or "").strip()
+                generic_query = str(raw_entry.get("generic_query") or raw_entry.get("generic_name") or "").strip() or None
+                if "lock_brand" in raw_entry and raw_entry["lock_brand"] is not None:
+                    lock_brand_flag = bool(raw_entry["lock_brand"])
                 raw_bc = str(raw_entry.get("barcode") or raw_entry.get("gtin") or "").strip()
                 if not raw_bc:
                     sku_val = str(raw_entry.get("sku") or "").strip()
@@ -277,6 +284,10 @@ class ProviderRegistry:
                             parsed_pre.quantity = q_val
                     except (TypeError, ValueError):
                         pass
+                if raw_entry.get("unit"):
+                    u_val = str(raw_entry["unit"]).strip().lower()
+                    if u_val in ("unit", "kg", "g", "l", "ml"):
+                        parsed_pre.unit = u_val
                 raw_line = raw_text or explicit_bc or ""
             else:
                 if not raw_entry or not str(raw_entry).strip():
@@ -287,19 +298,28 @@ class ProviderRegistry:
             norm_key = (" ".join(parsed_pre.query.lower().split()), parsed_pre.unit, explicit_bc or "")
             if parsed_pre.query and norm_key in seen_by_key:
                 idx = seen_by_key[norm_key]
-                prev_raw, prev_parsed, prev_bc, prev_brand = dedup_entries[idx]
+                prev_raw, prev_parsed, prev_bc, prev_brand, prev_gen, prev_lock = dedup_entries[idx]
                 prev_parsed.quantity = round(prev_parsed.quantity + parsed_pre.quantity, 3)
-                dedup_entries[idx] = (prev_raw, prev_parsed, prev_bc or explicit_bc, prev_brand or explicit_brand)
+                dedup_entries[idx] = (
+                    prev_raw,
+                    prev_parsed,
+                    prev_bc or explicit_bc,
+                    prev_brand or explicit_brand,
+                    prev_gen or generic_query,
+                    prev_lock if prev_lock is not None else lock_brand_flag,
+                )
             else:
                 if parsed_pre.query:
                     seen_by_key[norm_key] = len(dedup_entries)
-                dedup_entries.append((raw_line, parsed_pre, explicit_bc, explicit_brand))
+                dedup_entries.append((raw_line, parsed_pre, explicit_bc, explicit_brand, generic_query, lock_brand_flag))
 
         async def _resolve_one(
             raw_line: str,
             parsed: Any,
             explicit_bc: str | None = None,
             explicit_brand: str | None = None,
+            generic_query: str | None = None,
+            lock_brand_flag: bool | None = None,
         ) -> ResolvedItem:
             item_timer = SpanTimer()
             if not parsed.query:
@@ -322,23 +342,36 @@ class ProviderRegistry:
             )
             specified_brand = explicit_brand or query_brand or mem_brand
             priv_label_owner = is_store_private_label_barcode(explicit_bc)
-            # Underspecified cart titles (e.g. Shufersal's "ממרח בצנצנת" / "ממרח לחיץ" / "רוטב בבקבוק")
-            # omit the product subtype and MUST stay barcode-locked so they don't match unrelated foods.
             is_vague_cart_title = is_underspecified_cart_title(parsed.query)
-            # Brand locking policy:
-            # - When a brand IS explicitly requested in the title or saved as `preferred_brand` in household memory,
-            #   or the title is too vague without its barcode, lock cross-chain comparison to that exact brand/barcode.
-            # - When NO brand was requested and `allow_private_label=True` (default), stay brand-agnostic so
-            #   cheaper private-label / equivalent store brands compete on unit price (while still rescuing
-            #   noisy searches via explicit_bc fallback if the query search has no strong Tier-1 hit).
-            brand_specified = bool(specified_brand) or (
-                bool(explicit_bc) and not priv_label_owner and (not allow_private_label or is_vague_cart_title)
+
+            # Closed-catalog cheaper-brand policy:
+            # When the item comes from the closed Israeli catalog (has generic_query or explicit lock_brand),
+            # and "allow cheaper brands" (`allow_private_label=True`) is enabled and the item is NOT locked,
+            # search using the clean brand-stripped `generic_query` so cheaper brands/private labels compete
+            # on unit price — while keeping `explicit_bc` as an automatic fallback if generic search misses.
+            catalog_allow_cheaper = bool(
+                (lock_brand_flag is False or (allow_private_label and lock_brand_flag is not True))
+                and (generic_query or parsed.query)
             )
-            canonical_bc = (
-                explicit_bc
-                if (explicit_bc and not priv_label_owner and brand_specified)
-                else ((mem.get("canonical_barcode") if mem else None) if brand_specified else None)
-            )
+            if catalog_allow_cheaper:
+                search_query = generic_query or parsed.query
+                brand_specified = False
+                specified_brand = None
+                canonical_bc = None
+            elif lock_brand_flag is True:
+                search_query = parsed.query
+                brand_specified = True
+                canonical_bc = explicit_bc if (explicit_bc and not priv_label_owner) else (mem.get("canonical_barcode") if mem else None)
+            else:
+                search_query = parsed.query
+                brand_specified = bool(specified_brand) or (
+                    bool(explicit_bc) and not priv_label_owner and (not allow_private_label or is_vague_cart_title)
+                )
+                canonical_bc = (
+                    explicit_bc
+                    if (explicit_bc and not priv_label_owner and brand_specified)
+                    else ((mem.get("canonical_barcode") if mem else None) if brand_specified else None)
+                )
             mem_skus: dict[str, Any] = (mem.get("chain_skus") or {}) if mem else {}
 
             # Step 1: ONLY for branded items without a saved/explicit canonical barcode, probe Rami Levy first
@@ -350,7 +383,7 @@ class ProviderRegistry:
                 async with rami_sem:
                     try:
                         rami_first_hits = await self._providers[ChainId.RAMI_LEVY].search_products(
-                            parsed.query, preferred_brand=specified_brand, limit=3
+                            search_query, preferred_brand=specified_brand, limit=3
                         )
                     except Exception:
                         rami_first_hits = []
@@ -364,13 +397,21 @@ class ProviderRegistry:
                     ):
                         canonical_bc = rami_first_match.barcode
 
+            # Build progressively simpler core queries for finding in-stock similar replacements
+            sub_queries = build_substitute_queries(
+                parsed.query,
+                generic_query=generic_query,
+                specified_brand=specified_brand,
+            )
+
             # Step 2: Query chains in parallel
             async def _match_chain(
                 p: GroceryProvider,
-            ) -> tuple[str, ProductMatch | None, list[ProductMatch], str | None, float]:
+            ) -> tuple[str, ProductMatch | None, list[ProductMatch], list[ProductMatch], str | None, float]:
                 cid = p.chain_id.value
                 ctimer = SpanTimer()
                 mem_entry = mem_skus.get(cid)
+                min_accept_score = 65.0 if brand_specified else 50.0
                 # Reuse Step-1 Rami Levy search results instead of hitting Rami Levy a second time!
                 if cid == ChainId.RAMI_LEVY.value and rami_first_hits:
                     if brand_specified and isinstance(mem_entry, dict) and mem_entry.get("sku"):
@@ -378,8 +419,9 @@ class ProviderRegistry:
                         for h in rami_first_hits:
                             if h.sku == target_sku:
                                 h.from_memory = True
-                                return cid, h, rami_first_hits, None, ctimer.elapsed_ms
-                    return cid, rami_first_hits[0], rami_first_hits, None, ctimer.elapsed_ms
+                                return cid, h, rami_first_hits, [], None, ctimer.elapsed_ms
+                    return cid, rami_first_hits[0], rami_first_hits, [], None, ctimer.elapsed_ms
+                sub_by_sku: dict[str, ProductMatch] = {}
                 async with chain_sems[cid]:
                     if brand_specified:
                         # Branded / strict-barcode item: lock to exact barcode (skip store private label on other chains)
@@ -389,27 +431,27 @@ class ProviderRegistry:
                             search_bc = (mem_entry.get("barcode") if isinstance(mem_entry, dict) else None) or canonical_bc
                         try:
                             hits = await p.search_products(
-                                parsed.query,
+                                search_query,
                                 barcode=search_bc,
                                 preferred_brand=specified_brand if not (explicit_bc and priv_label_owner and priv_label_owner != cid) else None,
                                 limit=5,
                             )
                         except Exception as exc:
-                            return cid, None, [], str(exc)[:180], ctimer.elapsed_ms
+                            return cid, None, [], [], str(exc)[:180], ctimer.elapsed_ms
                     else:
                         # Unbranded item with allow_private_label=True: search brand-agnostically first so
                         # cheaper private labels & equivalent brands win on unit price!
                         try:
                             hits = await p.search_products(
-                                parsed.query,
+                                search_query,
                                 barcode=None,
                                 preferred_brand=None,
                                 limit=5,
                             )
                         except Exception as exc:
-                            return cid, None, [], str(exc)[:180], ctimer.elapsed_ms
+                            return cid, None, [], [], str(exc)[:180], ctimer.elapsed_ms
                         # If query search found no strong Tier-1 match (< 70) and we have an explicit non-private-label
-                        # barcode from a cart (e.g. vague title "ממרח בצנצנת" or noisy soup search), rescue with exact barcode!
+                        # barcode (e.g. from closed catalog or cart), rescue with exact barcode!
                         has_strong_query_hit = bool(hits and hits[0].match_score >= 70.0)
                         if (
                             explicit_bc
@@ -434,12 +476,43 @@ class ProviderRegistry:
                                     if prev is None or adj.match_score > prev.match_score:
                                         merged_by_sku[adj.sku] = adj
                                 hits = sort_product_matches(list(merged_by_sku.values()))[:5]
+
+                    # Smart similar-item fallback when exact/strict match missed
+                    top_hit = hits[0] if hits else None
+                    if top_hit is None or top_hit.match_score < min_accept_score:
+                        for h in hits or []:
+                            if h.available and h.match_score >= 48.0:
+                                prev = sub_by_sku.get(h.sku)
+                                if prev is None or h.match_score > prev.match_score:
+                                    sub_by_sku[h.sku] = h
+                        for sq in sub_queries:
+                            if len(sub_by_sku) >= 3:
+                                break
+                            if sq.lower() == search_query.lower():
+                                continue
+                            try:
+                                sub_hits = await p.search_products(
+                                    sq,
+                                    barcode=None,
+                                    preferred_brand=None,
+                                    limit=5,
+                                )
+                            except Exception:
+                                sub_hits = []
+                            for h in sub_hits:
+                                if h.available and h.match_score >= 50.0:
+                                    prev = sub_by_sku.get(h.sku)
+                                    if prev is None or h.match_score > prev.match_score:
+                                        sub_by_sku[h.sku] = h
+                            if sub_by_sku:
+                                break
+
                 if brand_specified and not explicit_bc and isinstance(mem_entry, dict) and mem_entry.get("sku"):
                     target_sku = str(mem_entry["sku"])
                     for h in hits:
                         if h.sku == target_sku:
                             h.from_memory = True
-                            return cid, h, hits, None, ctimer.elapsed_ms
+                            return cid, h, hits, [], None, ctimer.elapsed_ms
                     if not hits and mem_entry.get("name"):
                         fallback = ProductMatch(
                             chain=p.chain_id,
@@ -451,17 +524,20 @@ class ProviderRegistry:
                             match_score=100.0,
                             from_memory=True,
                         )
-                        return cid, fallback, [fallback], None, ctimer.elapsed_ms
-                return cid, (hits[0] if hits else None), hits, None, ctimer.elapsed_ms
+                        return cid, fallback, [fallback], [], None, ctimer.elapsed_ms
+                sub_opts = sort_product_matches(list(sub_by_sku.values()))[:3]
+                return cid, (hits[0] if hits else None), hits, sub_opts, None, ctimer.elapsed_ms
 
             chain_results = await asyncio.gather(*(_match_chain(p) for p in providers))
             matches: dict[str, ProductMatch] = {}
+            substitutes: dict[str, ProductMatch] = {}
+            substitute_options: dict[str, list[ProductMatch]] = {}
             candidates_by_chain: dict[str, list[ProductMatch]] = {}
             missing: list[str] = []
             low_confidence = False
             per_chain_trace: dict[str, Any] = {}
 
-            for cid, match, all_hits, err, cms in chain_results:
+            for cid, match, all_hits, sub_opts, err, cms in chain_results:
                 # Preserve top compact candidates whenever the match isn't an exact barcode/memory lock,
                 # so the LLM agent can act as a semantic judge on novel edge cases or private-label choices
                 # without needing follow-up grocery_search round-trips or endless keyword heuristics.
@@ -510,6 +586,10 @@ class ProviderRegistry:
                     }
                 else:
                     missing.append(cid)
+                    if sub_opts:
+                        clean_subs = [(s.model_copy(update={"extra": {}}) if s.extra else s) for s in sub_opts]
+                        substitutes[cid] = clean_subs[0]
+                        substitute_options[cid] = clean_subs
                     # Even if heuristics rejected the top hit (< 40), surface raw candidates (>= 20)
                     # so the LLM judge can rescue valid edge-case matches without extra searches!
                     if compact_hits and compact_hits[0].match_score >= 20.0:
@@ -533,6 +613,8 @@ class ProviderRegistry:
                 canonical_barcode=canonical_bc,
                 dietary_warning=dietary_warn,
                 matches=matches,
+                substitutes=substitutes,
+                substitute_options=substitute_options,
                 candidates=candidates_by_chain,
                 missing_chains=missing,
                 needs_clarification=(not matches) or low_confidence,
@@ -564,7 +646,10 @@ class ProviderRegistry:
 
         resolved_items = list(
             await asyncio.gather(
-                *(_resolve_one(raw_l, parsed_l, bc_l, brand_l) for raw_l, parsed_l, bc_l, brand_l in dedup_entries)
+                *(
+                    _resolve_one(raw_l, parsed_l, bc_l, brand_l, gen_l, lock_l)
+                    for raw_l, parsed_l, bc_l, brand_l, gen_l, lock_l in dedup_entries
+                )
             )
         )
 
@@ -595,14 +680,17 @@ class ProviderRegistry:
                 elif m.price_nis > 0:
                     per_chain_norm_costs.append(m.price_nis * item.quantity)
             median_cost = float(median(per_chain_norm_costs)) if per_chain_norm_costs else 0.0
+            item.median_cost_nis = round(median_cost, 2)
             item_ref.append((dom_base, ref_size, median_cost))
 
         # Build per-chain basket summaries enriched with SuperMCP delivery fees,
         # unit-price normalization, and fair apples-to-apples imputed totals.
         summaries: list[ChainBasketSummary] = []
+        total_resolved = len(resolved_items)
         for p in providers:
             cid = p.chain_id.value
             matched_cnt = 0
+            substitute_cnt = 0
             missing_names: list[str] = []
             subtotal = 0.0
             norm_total = 0.0
@@ -634,6 +722,8 @@ class ProviderRegistry:
                     imputed_total += line_norm
                 else:
                     missing_names.append(item.query or item.raw)
+                    if cid in item.substitutes:
+                        substitute_cnt += 1
                     imputed_total += median_cost
 
             subtotal_r = round(subtotal, 2)
@@ -648,6 +738,7 @@ class ProviderRegistry:
             meets_min: bool | None = None
             fee_source: str | None = None
 
+            min_order_gap = 0.0
             if dt is not None:
                 raw_fee = dt.delivery_fee_nis
                 min_order = dt.min_order_nis
@@ -664,6 +755,7 @@ class ProviderRegistry:
                         imputed_with_delivery = round(imputed_r + effective_fee, 2)
                 if min_order is not None and matched_cnt > 0:
                     meets_min = subtotal_r >= min_order
+                    min_order_gap = round(max(0.0, min_order - subtotal_r), 2)
 
             # Enrich with cached fid-mcp club/voucher discount for this chain's ACTUAL checkout subtotal
             # (never pass inflated imputed_r of missing items to fixed-denomination voucher thresholds!).
@@ -706,11 +798,14 @@ class ProviderRegistry:
                     category=p.category,
                     matched_count=matched_cnt,
                     missing_count=len(missing_names),
+                    substitute_count=substitute_cnt,
+                    is_complete=(matched_cnt == total_resolved and total_resolved > 0),
                     estimated_subtotal_nis=subtotal_r,
                     normalized_basket_nis=norm_r,
                     imputed_full_basket_nis=imputed_r,
                     delivery_fee_nis=fee,
                     min_order_nis=min_order,
+                    min_order_gap_nis=min_order_gap,
                     free_delivery_threshold_nis=free_thresh,
                     estimated_total_with_delivery_nis=total_with_delivery,
                     imputed_total_with_delivery_nis=imputed_with_delivery,
@@ -727,30 +822,47 @@ class ProviderRegistry:
                 )
             )
 
-        # Rank fairly: chains covering >= 70% of the basket first, then lowest net_effective_total_nis
-        # (imputed apples-to-apples delivered total AFTER valid cached club discounts).
-        min_good_coverage = max(1, int(len(resolved_items) * 0.70))
+        # Fulfillment-first ranking: complete baskets (0 missing) ALWAYS beat partial baskets!
+        # For online delivery, also prefer chains that meet minimum order (or have a reachable gap).
+        enforce_min = (channel == "online")
+
+        def _basket_tier(s: ChainBasketSummary) -> int:
+            if s.matched_count == 0:
+                return 3
+            # In online mode, demote chains whose hard minimum order is far above the basket
+            # (e.g. 300 NIS min on a 55 NIS top-up). Wolt allows checkout via small-order fee,
+            # and small reachable gaps stay in the complete tier with a clear UI badge.
+            unreachable_min = (
+                enforce_min
+                and s.meets_min_order is False
+                and s.chain != ChainId.WOLT_MARKET
+                and s.min_order_gap_nis > max(60.0, s.estimated_subtotal_nis * 0.5)
+            )
+            if unreachable_min:
+                return 2
+            return 0 if s.missing_count == 0 else 1
+
         summaries.sort(
             key=lambda s: (
-                0 if s.matched_count >= min_good_coverage else 1,
+                _basket_tier(s),
+                s.missing_count,
                 s.net_effective_total_nis if s.net_effective_total_nis is not None else (
                     s.imputed_full_basket_nis if s.imputed_full_basket_nis is not None else 1e9
                 ),
-                s.missing_count,
                 s.estimated_subtotal_nis if s.matched_count > 0 else 1e9,
             )
         )
         cheapest_apples_to_apples = summaries[0].chain.value if summaries and summaries[0].matched_count > 0 else None
 
-        # Cheapest by unit-price normalized full basket (high coverage >=70% first, then lowest imputed_full_basket_nis)
+        # Cheapest by unit-price normalized full basket (complete baskets first, then fewest missing)
         norm_ranked = sorted(
             summaries,
             key=lambda s: (
-                0 if s.matched_count >= min_good_coverage else 1,
+                _basket_tier(s),
+                s.missing_count,
                 s.imputed_full_basket_nis if s.imputed_full_basket_nis is not None else (
                     s.normalized_basket_nis if s.normalized_basket_nis is not None else 1e9
                 ),
-                s.missing_count,
             ),
         )
         cheapest_unit_price = norm_ranked[0].chain.value if norm_ranked and norm_ranked[0].matched_count > 0 else None
@@ -762,16 +874,16 @@ class ProviderRegistry:
         )
         cheapest_subtotal = subtotal_ranked[0].chain.value if subtotal_ranked and subtotal_ranked[0].matched_count > 0 else None
 
-        # Cheapest delivered chain among chains with known delivery fees (high coverage first, lowest imputed delivered total)
+        # Cheapest delivered chain among chains with known delivery fees (complete baskets first)
         delivered_candidates = [
             s for s in summaries if s.matched_count > 0 and s.imputed_total_with_delivery_nis is not None
         ]
         if delivered_candidates:
             delivered_candidates.sort(
                 key=lambda s: (
-                    0 if s.matched_count >= min_good_coverage else 1,
-                    s.imputed_total_with_delivery_nis or 1e9,
+                    _basket_tier(s),
                     s.missing_count,
+                    s.imputed_total_with_delivery_nis or 1e9,
                 )
             )
             cheapest_delivered: str | None = delivered_candidates[0].chain.value

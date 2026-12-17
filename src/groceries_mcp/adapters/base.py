@@ -595,6 +595,12 @@ def classify_basket_items(raw_items: list[Any]) -> tuple[list[Any], list[Any]]:
     produce: list[Any] = []
     for raw in raw_items:
         if isinstance(raw, dict):
+            if raw.get("is_produce") is True:
+                produce.append(raw)
+                continue
+            if raw.get("is_produce") is False:
+                supermarket.append(raw)
+                continue
             text = str(raw.get("query") or raw.get("name") or "").strip()
             if not text and not raw.get("barcode") and not raw.get("gtin") and not raw.get("sku"):
                 continue
@@ -803,7 +809,10 @@ def score_product_match(
 
     # Fresh eggs guard: prevent "ביצים" / "ביצים L" from matching egg noodles, Kinder eggs, or gloves
     if any(tok in ("ביצים", "ביצה") for tok in q_clean.split()):
-        egg_junk = ("אטריות", "איטריות", "נודלס", "פתיתי", "פתיתים", "קינדר", "הפתעה", "שוקולד", "כפפות")
+        egg_junk = (
+            "אטריות", "איטריות", "נודלס", "פתיתי", "פתיתים", "קינדר", "הפתעה", "שוקולד", "כפפות",
+            "קנלוני", "פסטה", "רביולי", "ניוקי", "פפרדלה", "טליאטלה", "ספגטי", "מקרוני", "לזניה",
+        )
         if any(w in name_clean for w in egg_junk) and not any(w in q_clean for w in egg_junk):
             base -= 50.0
 
@@ -909,6 +918,103 @@ def detect_specified_brand(query: str, *, preferred_brand: str | None = None) ->
             if b_norm in q_tokens:
                 return brand
     return None
+
+
+_SUB_NOISE_WORDS: frozenset[str] = frozenset({
+    "קרטון", "בקרטון", "פקק", "בקופסה", "קופסה", "ארוזות", "ארוז", "ארוזים",
+    "פרוס", "פרוסות", "פרוסים", "בקטנה", "שקית", "בשקית", "בקבוק", "בבקבוק",
+    "מארז", "יחידות", "יחידה", "יח", "גביע", "בגביע", "פחית", "בפחית",
+    "שלישיה", "שלישייה", "רביעיה", "רביעייה", "שישיה", "שישייה", "זוג",
+    "בפיקוח", "מפוקח", "מהדרין", "בדץ", "כשר", "קלאסי", "קלאסית", "עדין",
+    "עדינה", "דק", "דקות", "גדול", "גדולה", "קטן", "קטנה", "משפחתי", "משפחתית",
+    "שחור", "אחיד", "טרי", "טריה", "טרייה", "xl", "xxl", "l", "m", "s",
+})
+
+_SUB_SIZE_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*[*xX×]\s*)?\d+(?:\.\d+)?\s*"
+    r"(?:גרם|גר'?|ג'?|ק[\"״']?ג|קג|קילו|ליטר|לי|ל'?|מ[\"״']?ל|מל|יח(?:ידות)?'?|גליל(?:ים)?|kg|g|ml|l|pcs)\b",
+    re.IGNORECASE,
+)
+
+
+def build_substitute_queries(
+    query: str,
+    *,
+    generic_query: str | None = None,
+    specified_brand: str | None = None,
+) -> list[str]:
+    """Produce 1-2 progressively cleaner core queries for finding in-stock similar items
+    when an exact catalog product is out of stock or not carried at a store.
+
+    Example:
+      - 'חלב קרטון+פקק 3% תנובה 1 ליטר' -> ['חלב 3%', 'חלב']
+      - 'ביצים ארוזות XL 12יחידות' -> ['ביצים']
+      - 'לחם שחור פרוס 900 גרם' -> ['לחם']
+      - 'גבינה עמק פרוס בקופסה 28% 200 גרם' -> ['גבינה 28%', 'גבינה צהובה']
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    orig_low = " ".join((query or "").lower().split())
+
+    def _add(cand: str) -> None:
+        c = " ".join(cand.split()).strip(" -–|,+")
+        if len(c) >= 2 and c.lower() != orig_low and c.lower() not in seen:
+            seen.add(c.lower())
+            out.append(c)
+
+    # If caller provided a clean, short generic_query (e.g. "קוטג' 5%"), prioritize it first
+    if generic_query:
+        gen_clean = " ".join(_SUB_SIZE_RE.sub(" ", generic_query).split())
+        gen_toks = [t for t in re.sub(r"[+/|()\[\],–—\-]+", " ", gen_clean).split() if t]
+        if gen_toks and len(gen_toks) <= 3 and not any(t.lower() in _SUB_NOISE_WORDS for t in gen_toks):
+            _add(gen_clean)
+
+    base_src = (generic_query or query or "").strip()
+    if specified_brand:
+        base_src = re.sub(re.escape(specified_brand), " ", base_src, flags=re.IGNORECASE)
+    # Also strip any known brand embedded in base_src
+    embedded_brand = detect_specified_brand(base_src)
+    if embedded_brand:
+        base_src = re.sub(re.escape(embedded_brand), " ", base_src, flags=re.IGNORECASE)
+
+    # Clean punctuation, '+' connectors, pack sizes, and packaging noise (keep Hebrew geresh like קוטג')
+    cleaned = re.sub(r"[+/|()\[\],–—\-]+", " ", base_src)
+    cleaned = _SUB_SIZE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"[\"״]+", "", cleaned)
+    raw_toks = [t for t in cleaned.split() if t]
+
+    core_toks: list[str] = []
+    for t in raw_toks:
+        tl = t.lower()
+        if tl in _SUB_NOISE_WORDS:
+            continue
+        if tl.isdigit():
+            continue
+        core_toks.append(t)
+
+    # Query 1: clean core tokens (up to 3 words, keeping fat % like "3%" or "5%" or "28%")
+    if core_toks:
+        q1 = " ".join(core_toks[:3])
+        _add(q1)
+
+        # Special helpful Israeli category refinement: "גבינה 28%" -> also try "גבינה צהובה"
+        if core_toks[0] == "גבינה" and any(t.endswith("%") and t in ("28%", "22%", "15%", "9%") for t in core_toks):
+            _add("גבינה צהובה")
+
+        # Query 2: head noun(s) without % or modifiers if q1 had > 1 token
+        noun_toks = [t for t in core_toks if not t.endswith("%")]
+        if noun_toks:
+            q2 = " ".join(noun_toks[:2]) if len(noun_toks) >= 2 and len(" ".join(noun_toks[:2])) <= 18 else noun_toks[0]
+            _add(q2)
+            if len(noun_toks) >= 2:
+                _add(noun_toks[0])
+
+    # Include generic_query itself if distinct and short
+    if generic_query:
+        gen_short = _SUB_SIZE_RE.sub(" ", generic_query)
+        _add(gen_short)
+
+    return out[:2]
 
 
 def _uom_to_base(value: float, uom: str) -> tuple[float | None, str | None]:
